@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.2-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.3-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-12-04.2';
+const APP_BUILD='2026-12-04.3';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -5050,6 +5050,32 @@ let AIC=[];  /* chat history for this session */
 /* Google retires Gemini models on a schedule (gemini-2.5-flash went on
    20 Oct 2026). Try the newest first; if Google says a model does not exist,
    move to the next one and remember it for this session. */
+/* Firebase AI Logic only answers apps that prove they are this app (App Check,
+   enforced by Google since Nov 2026). The proof comes from reCAPTCHA Enterprise,
+   invisibly, in the background. It is set up ONLY on the separate 'aiapp'
+   instance the AI uses -- Firestore, Storage, sign-in and everything else are
+   untouched by it. */
+const APP_CHECK_SITE_KEY='6Ld1Gj8uAAAAAASZxXIN97ylvynt4slRjGUIksQq';
+async function aiBackend(){
+  if(aiBackend.p)return aiBackend.p;
+  aiBackend.p=(async()=>{
+    const V='12.16.0';
+    const [appM,aiM,acM]=await Promise.all([
+      import('https://www.gstatic.com/firebasejs/'+V+'/firebase-app.js'),
+      import('https://www.gstatic.com/firebasejs/'+V+'/firebase-ai.js'),
+      import('https://www.gstatic.com/firebasejs/'+V+'/firebase-app-check.js')
+    ]);
+    const cfg=(typeof fbApp!=='undefined'&&fbApp&&fbApp.options)?fbApp.options:FB_CONFIG;
+    let app=appM.getApps().find(a=>a.name==='aiapp');
+    if(!app){
+      app=appM.initializeApp(cfg,'aiapp');
+      acM.initializeAppCheck(app,{provider:new acM.ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),isTokenAutoRefreshEnabled:true});
+    }
+    const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend()});
+    return {aiM,ai};
+  })();
+  try{return await aiBackend.p}catch(e){aiBackend.p=null;throw e}
+}
 const AI_MODELS=['gemini-3.8-flash','gemini-3.5-flash'];
 let AI_MODEL_IX=0;
 /* Google's errors start with a long URL; the reason is at the end. Show the
@@ -5076,14 +5102,7 @@ function aiModelWrap(aiM,ai,genCfg,reqOpts){
 }
 async function aiModelGet(){
   if(aiModelGet.m)return aiModelGet.m;
-  const V='12.16.0';
-  const [appM,aiM]=await Promise.all([
-    import('https://www.gstatic.com/firebasejs/'+V+'/firebase-app.js'),
-    import('https://www.gstatic.com/firebasejs/'+V+'/firebase-ai.js')
-  ]);
-  const cfg=(typeof fbApp!=='undefined'&&fbApp&&fbApp.options)?fbApp.options:FB_CONFIG;
-  const app=appM.getApps().find(a=>a.name==='aiapp')||appM.initializeApp(cfg,'aiapp');
-  const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend()});
+  const {aiM,ai}=await aiBackend();
   aiModelGet.m=aiModelWrap(aiM,ai,null);
   return aiModelGet.m;
 }
@@ -10196,14 +10215,7 @@ const AI_MAX_PAGES=80;
 /* own model instance: forces JSON back and allows a long request (big scans) */
 async function aiInvModel(){
   if(aiInvModel.m)return aiInvModel.m;
-  const V='12.16.0';
-  const [appM,aiM]=await Promise.all([
-    import('https://www.gstatic.com/firebasejs/'+V+'/firebase-app.js'),
-    import('https://www.gstatic.com/firebasejs/'+V+'/firebase-ai.js')
-  ]);
-  const cfg=(typeof fbApp!=='undefined'&&fbApp&&fbApp.options)?fbApp.options:FB_CONFIG;
-  const app=appM.getApps().find(a=>a.name==='aiapp')||appM.initializeApp(cfg,'aiapp');
-  const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend()});
+  const {aiM,ai}=await aiBackend();
   aiInvModel.m=aiModelWrap(aiM,ai,{generationConfig:{responseMimeType:'application/json',temperature:0}},{timeout:300000});
   return aiInvModel.m;
 }
