@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.3-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.4-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-12-04.3';
+const APP_BUILD='2026-12-04.4';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -5071,7 +5071,9 @@ async function aiBackend(){
       app=appM.initializeApp(cfg,'aiapp');
       acM.initializeAppCheck(app,{provider:new acM.ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),isTokenAutoRefreshEnabled:true});
     }
-    const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend()});
+    /* Gemini 3.x is served from the 'global' location; the old default
+       (us-central1) answers 404 "model not found". */
+    const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend('global')});
     return {aiM,ai};
   })();
   try{return await aiBackend.p}catch(e){aiBackend.p=null;throw e}
