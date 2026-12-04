@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.1-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.2-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-12-04.1';
+const APP_BUILD='2026-12-04.2';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -5052,6 +5052,14 @@ let AIC=[];  /* chat history for this session */
    move to the next one and remember it for this session. */
 const AI_MODELS=['gemini-3.8-flash','gemini-3.5-flash'];
 let AI_MODEL_IX=0;
+/* Google's errors start with a long URL; the reason is at the end. Show the
+   reason (and which model was asked), not the URL. */
+function aiErrText(e){
+  let m=String((e&&e.message)||e||'');
+  const mm=/models\/([a-z0-9.\-]+)/i.exec(m);
+  m=m.replace(/Error fetching from\s+https?:\/\/\S+/i,'').replace(/https?:\/\/\S+/g,'').replace(/^\s*\[?[A-Za-z]*Error\]?:?\s*/,'').replace(/^[:\s]+/,'').replace(/\s+/g,' ').trim();
+  return ((mm?'['+mm[1]+'] ':'')+m).slice(0,320);
+}
 function aiModelMissing(e){
   const m=String((e&&(e.message||e.status))||e);
   return /\b404\b|not[ _]found|NOT_FOUND|is not supported|was not found|retired|no longer (available|supported)|does not exist/i.test(m);
@@ -10383,7 +10391,7 @@ async function aiProcessFile(f,setProg,posTxt){
       setProg('<b>'+esc(f.name)+'</b> — '+(langHi()?'पेज ':'page ')+p+' / '+doc.n+' · '+aiRows.filter(r=>!r.err&&r.awb).length+(langHi()?' मिले':' found')+(posTxt?' <span class="muted">'+posTxt+'</span>':''));
       const label=doc.n>1?(f.name+' · p'+p):f.name;
       try{aiPushShips(await aiReadB64(await doc.img(p),'image/jpeg'),label)}
-      catch(e){aiRows.push({file:label,pages:[label],awb:'',customer:'',items:[],err:String((e&&e.message)||e).slice(0,140),pick:false})}
+      catch(e){aiRows.push({file:label,pages:[label],awb:'',customer:'',items:[],err:aiErrText(e),pick:false})}
       aiPaintRows();
     }
     return true;
