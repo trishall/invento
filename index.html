@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.4-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.7-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-12-04.4';
+const APP_BUILD='2026-12-04.7';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -8328,6 +8328,104 @@ async function acceptAwb(no,extra){
   soundIn();
   return {ok:true,rec};
 }
+/* A parcel line the AI could not tie to a product (no SKU match) carries no
+   item, so dispatch used to skip it and the stock never came down. Now dispatch
+   stops on such a line and the packer scans (or picks) the product. The same
+   holds rule as inward applies: stock other waiting parcels hold cannot be used.
+   Resolves to the chosen item, or null if cancelled (then nothing is dispatched). */
+/* Invoice wording the packers taught: when a "no SKU match" line is matched at
+   dispatch, each product remembers that wording (item.invAlias = {wording: pieces
+   per invoice piece}). The AI reader then matches the same wording by itself —
+   one product, or every product of a bundle. Matching only; never touches stock. */
+function invKey(s){return String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().slice(0,150)}
+function learnedFor(name){
+  const k=invKey(name);if(k.length<4)return [];
+  const out=[];
+  S.items.forEach(i=>{const m=i.invAlias;if(m&&typeof m==='object'&&+m[k]>0)out.push({it:i,ratio:+m[k]})});
+  return out;
+}
+function teachInvoiceLine(invName,got,base){
+  const k=invKey(invName);if(k.length<4)return [];
+  const ids=got.map(g=>g.it.id),touched=[];
+  /* a re-teach replaces the old answer: forget the wording on products no longer in it */
+  S.items.forEach(i=>{if(ids.indexOf(i.id)<0&&i.invAlias&&i.invAlias[k]!=null){const m=Object.assign({},i.invAlias);delete m[k];i.invAlias=m;touched.push(i)}});
+  got.forEach(g=>{
+    const m=Object.assign({},g.it.invAlias||{});
+    const keys=Object.keys(m);if(!(k in m)&&keys.length>=40)delete m[keys[0]];   // keep it small
+    m[k]=round4(g.qty/(base||1));
+    g.it.invAlias=m;touched.push(g.it);
+  });
+  return touched;
+}
+function matchLineDlg(a,x){
+  /* Resolves to [{it,qty}, …] — one product, or several for a bundle
+     ("Backpack + FREE Journal") — or null if cancelled. */
+  return new Promise(res=>{
+    const T=(hi,en)=>langHi()?hi:en;
+    const base=+x.qty||1;
+    const picked=[];                       // [{it,qty}]
+    subOpen('<h3>'+T('पहले प्रोडक्ट मिलाएँ','Match the product first')+'</h3>'+
+      '<p class="sub mb">'+T('इनवॉइस की यह लाइन किसी SKU से नहीं मिली थी। प्रोडक्ट का बारकोड स्कैन करें या नाम से चुनें। बंडल हो (जैसे बैग + FREE जर्नल) तो हर प्रोडक्ट स्कैन करें, फिर "हो गया" दबाएँ।','This invoice line was not matched to a SKU. Scan the product barcode or pick it by name. For a bundle (e.g. bag + FREE journal) scan every product in it, then press Done.')+'</p>'+
+      '<div class="splitbox mb" style="background:var(--amber-bg);border:1px solid var(--amber)"><b>'+esc(x.name||x.sku||'?')+'</b> × '+fmtQty(base)+
+        (x.sku?' · <span class="mono">'+esc(x.sku)+'</span>':'')+'<div class="small muted mono">'+esc(a.awb)+(a.orderNo?' · #'+esc(a.orderNo):'')+'</div></div>'+
+      '<div id="ml-pk"></div>'+
+      '<div class="searchbar mb">'+ico('search')+'<input id="ml-q" placeholder="'+T('बारकोड स्कैन करें या नाम लिखें','Scan barcode or type a name')+'" autocomplete="off"></div>'+
+      '<div id="ml-err" class="small mb" style="color:var(--red);font-weight:700"></div>'+
+      '<div id="ml-res" class="ilist" style="max-height:30dvh;overflow-y:auto"></div>'+
+      '<div class="row mt" style="gap:8px"><button class="btn grow" id="ml-x">'+T('रद्द — डिस्पैच नहीं','Cancel — do not dispatch')+'</button>'+
+      '<button class="btn pri grow" id="ml-ok" disabled>'+ico('check')+T('हो गया','Done')+'</button></div>');
+    const q=sub$('#ml-q'),out=sub$('#ml-res'),er=sub$('#ml-err'),pk=sub$('#ml-pk'),okb=sub$('#ml-ok');
+    const refocus=()=>setTimeout(()=>{try{q.focus()}catch(e){}},40);
+    refocus();
+    const fits=(it,n)=>{
+      if((+it.qty||0)<=0){er.textContent=it.name+' — '+T('स्टॉक 0 है','stock is 0');return false}
+      if(freeToPack(it,a)<n){er.textContent=heldMsg(it,a,n);return false}
+      return true;
+    };
+    const paintPicked=()=>{
+      pk.innerHTML=picked.length?'<div class="eyebrow mb">'+T('इस लाइन के प्रोडक्ट','Products for this line')+'</div>'+picked.map((p,ix)=>
+        '<div class="row mb" style="gap:8px;align-items:center"><span class="grow ellip" style="font-weight:700">'+esc(p.it.name)+' <span class="mono small muted">'+esc(skusOf(p.it)[0]||'')+'</span></span>'+
+        '<input class="in num" type="number" min="1" step="1" inputmode="numeric" data-mlq="'+ix+'" value="'+p.qty+'" style="width:64px;padding:6px 8px">'+
+        '<button class="btn sm" data-mlx="'+ix+'" aria-label="remove">✕</button></div>').join(''):'';
+      okb.disabled=!picked.length;
+      Array.from(pk.querySelectorAll('[data-mlx]')).forEach(b=>b.onclick=()=>{picked.splice(+b.dataset.mlx,1);paintPicked();refocus()});
+      Array.from(pk.querySelectorAll('[data-mlq]')).forEach(inp=>inp.onchange=()=>{
+        const p=picked[+inp.dataset.mlq],v=Math.round(+inp.value);
+        if(!(v>=1)){inp.value=p.qty;return}
+        if(!fits(p.it,v)){inp.value=p.qty;beep(false);return}
+        er.textContent='';p.qty=v;});
+    };
+    const choose=(it)=>{
+      if(!it)return;
+      er.textContent='';
+      const ex=picked.find(p=>p.it.id===it.id);
+      const n=ex?ex.qty+base:base;
+      if(!fits(it,n)){beep(false);return}
+      if(ex)ex.qty=n;else picked.push({it,qty:base});
+      beep(true);q.value='';out.innerHTML='';paintPicked();refocus();
+    };
+    const paint=()=>{
+      const v=(q.value||'').trim().toLowerCase();
+      const pool=v?sortItems(S.items.filter(i=>matches(i,v))).slice(0,12):[];
+      out.innerHTML=pool.length?pool.map(i=>'<div class="irow" data-ml="'+i.id+'" style="cursor:pointer"><span class="th">'+ico('box')+'</span><div class="grow"><div class="nm ellip">'+esc(i.name)+'</div><div class="meta"><span class="mono">'+esc(skusOf(i)[0]||'')+'</span> · '+fmtQty(+i.qty||0)+T(' स्टॉक',' in stock')+'</div></div></div>').join('')
+        :(v?'<div class="sub" style="padding:8px 4px">'+T('कुछ नहीं मिला','No matches')+'</div>':'');
+      Array.from(out.querySelectorAll('[data-ml]')).forEach(r=>r.onclick=()=>choose(iById(r.dataset.ml)));
+    };
+    q.oninput=paint;
+    q.onkeydown=e=>{if(e.key!=='Enter')return;e.preventDefault();
+      const v=(q.value||'').trim();
+      if(!v){if(picked.length)okb.click();return}          // Enter on an empty box = Done
+      const hit=findByCode(v);
+      if(hit){choose(hit);return}
+      const pool=sortItems(S.items.filter(i=>matches(i,v.toLowerCase())));
+      if(pool.length===1){choose(pool[0]);return}
+      er.textContent=pool.length?T('कई मिले — सूची से चुनें','Several match — pick one from the list'):T('यह बारकोड किसी प्रोडक्ट का नहीं','That barcode is not on any product');
+      beep(false);paint();
+    };
+    okb.onclick=()=>{if(!picked.length)return;subClose();res(picked.slice())};
+    sub$('#ml-x').onclick=()=>{subClose();res(null)};
+  });
+}
 async function dispatchAwbByNo(no,extra){
   no=String(no||'').trim();
   if(!no)return {ok:false,msg:'Empty'};
@@ -8361,6 +8459,28 @@ async function dispatchAwbByNo(no,extra){
   if(!a){ /* going OUT but never scanned IN — must never pass quietly */
     alarmSound();    toast('⚠ '+no+' — '+(langHi()?'अंदर स्कैन नहीं हुआ':'never scanned inward'),'err');
     return {ok:false,why:'notinward',code:no,msg:(langHi()?'पहले Inward स्कैन करें':'Scan it inward first')};
+  }
+  /* lines with no product (AI "no SKU match") are matched now, before anything moves */
+  const loose=awbItems(a).filter(x=>!x.itemId);
+  if(loose.length){
+    let changed=false,taught=false;
+    for(const x of loose){
+      const got=await matchLineDlg(a,x);
+      if(!got||!got.length){if(changed)await saveNow('awbs');beep(false);
+        return {ok:false,why:'unmatched',msg:(langHi()?'प्रोडक्ट नहीं मिलाया — डिस्पैच नहीं हुआ':'Product not matched — not dispatched')}}
+      const inv=x.invName||x.name,now=Date.now(),by=userName(),base0=+x.qty||1;
+      /* the first product takes over this line; a bundle's other products become
+         new lines right after it, each remembering the invoice line it came from */
+      const extraLines=got.slice(1).map(g=>({itemId:g.it.id,name:g.it.name,sku:skusOf(g.it)[0]||'',qty:g.qty,invName:inv,bundle:true,matchedBy:by,matchedAt:now,matched:'dispatch'}));
+      Object.assign(x,{invName:inv,itemId:got[0].it.id,name:got[0].it.name,sku:skusOf(got[0].it)[0]||x.sku||'',qty:got[0].qty,matchedBy:by,matchedAt:now,matched:'dispatch'});
+      if(got.length>1)x.bundle=true;
+      const arr=awbItems(a),at=arr.indexOf(x);
+      if(extraLines.length)arr.splice(at+1,0,...extraLines);
+      logTx('shipment',{detail:'AWB '+a.awb+' — invoice line "'+inv+'" matched to '+got.map(g=>g.it.name+' ×'+fmtQty(g.qty)).join(' + ')+' at dispatch · by '+by});
+      if(teachInvoiceLine(inv,got,base0).length)taught=true;
+      changed=true;
+    }
+    if(taught){try{await saveNow('items')}catch(e){console.warn('could not save what was learned',e)}}
   }
   /* stock leaves HERE, with the order — never at inward */
   const moved=[];
@@ -10331,10 +10451,14 @@ function aiPushShips(ships,label){
     const awb=String(s.awb||'').trim();
     const orderNo=String(s.order_no||'').trim();
     const others=(Array.isArray(s.other_codes)?s.other_codes:[]).map(c=>String(c||'').trim()).filter(c=>c&&awbKey(c)!==awbKey(awb)&&awbKey(c)!==awbKey(orderNo)).slice(0,6);
-    const items=Array.isArray(s.items)?s.items.filter(x=>x&&(x.name||x.sku)).map(x=>{
+    const items=Array.isArray(s.items)?s.items.filter(x=>x&&(x.name||x.sku)).flatMap(x=>{
       const nm=String(x.name||'').slice(0,120),sk=String(x.sku||'').trim();
       const m=aiMatchItem(nm,sk);
-      return {name:nm||sk,qty:+x.qty||1,sku:(m&&m.sku)||sk,itemId:(m&&m.itemId)||null,matched:m?m.how:'',matchName:(m&&m.name)||''};
+      if(!(m&&m.how==='sku')){
+        const L=learnedFor(nm||sk);
+        if(L.length)return L.map(l=>({name:nm||sk,qty:round4((+x.qty||1)*l.ratio),sku:skusOf(l.it)[0]||'',itemId:l.it.id,matched:'learned',matchName:l.it.name,invName:nm||sk,bundle:L.length>1}));
+      }
+      return [{name:nm||sk,qty:+x.qty||1,sku:(m&&m.sku)||sk,itemId:(m&&m.itemId)||null,matched:m?m.how:'',matchName:(m&&m.name)||''}];
     }):[];
     /* the label, the invoice and the packing slip are separate pages of ONE parcel —
        same tracking number means merge into the existing row, never add it again */
@@ -10487,7 +10611,8 @@ function aiPaintRows(){
             (x.itemId
               ?'<span class="skutag" style="flex:0 0 auto">'+esc(x.sku||'—')+'</span>'
               :'<span class="pill low" style="flex:0 0 auto;font-size:10px">'+(langHi()?'SKU नहीं मिला':'no SKU match')+'</span>')+
-          '</div>'+(x.itemId&&x.matched==='desc'?'<div class="hint" style="margin:-1px 0 3px">'+(langHi()?'नाम से मिलाया: ':'matched by description: ')+esc(x.matchName)+'</div>':'')).join('')+'</div>'
+          '</div>'+(x.itemId&&x.matched==='desc'?'<div class="hint" style="margin:-1px 0 3px">'+(langHi()?'नाम से मिलाया: ':'matched by description: ')+esc(x.matchName)+'</div>':'')+
+          (x.itemId&&x.matched==='learned'?'<div class="hint" style="margin:-1px 0 3px;color:var(--green)">'+(langHi()?'डिस्पैच में सिखाया: ':'learned at dispatch: ')+esc(x.matchName)+(x.bundle?(langHi()?' (बंडल)':' (bundle)'):'')+'</div>':'')).join('')+'</div>'
         :'<div class="sub muted">'+(langHi()?'कोई आइटम नहीं पढ़ा':'No items read')+'</div>')+
       (r.courier?'<div class="sub muted">'+esc(r.courier)+(r.invoice_no?' · '+esc(r.invoice_no):'')+'</div>':'')+
     '</div>';
