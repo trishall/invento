@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-11-21.2-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.1-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-11-21.2';
+const APP_BUILD='2026-12-04.1';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -5047,6 +5047,25 @@ function vImport(){
    Read-only: it can look at items/movements and answer; it never writes.
    ============================================================ */
 let AIC=[];  /* chat history for this session */
+/* Google retires Gemini models on a schedule (gemini-2.5-flash went on
+   20 Oct 2026). Try the newest first; if Google says a model does not exist,
+   move to the next one and remember it for this session. */
+const AI_MODELS=['gemini-3.8-flash','gemini-3.5-flash'];
+let AI_MODEL_IX=0;
+function aiModelMissing(e){
+  const m=String((e&&(e.message||e.status))||e);
+  return /\b404\b|not[ _]found|NOT_FOUND|is not supported|was not found|retired|no longer (available|supported)|does not exist/i.test(m);
+}
+function aiModelWrap(aiM,ai,genCfg,reqOpts){
+  const cache={};
+  const get=(name)=>cache[name]||(cache[name]=aiM.getGenerativeModel(ai,Object.assign({model:name},genCfg||{}),reqOpts));
+  return {generateContent:async(req)=>{
+    for(;;){
+      try{return await get(AI_MODELS[AI_MODEL_IX]).generateContent(req)}
+      catch(e){if(aiModelMissing(e)&&AI_MODEL_IX<AI_MODELS.length-1){console.warn('AI model',AI_MODELS[AI_MODEL_IX],'unavailable, trying',AI_MODELS[AI_MODEL_IX+1]);AI_MODEL_IX++;continue}throw e}
+    }
+  }};
+}
 async function aiModelGet(){
   if(aiModelGet.m)return aiModelGet.m;
   const V='12.16.0';
@@ -5057,7 +5076,7 @@ async function aiModelGet(){
   const cfg=(typeof fbApp!=='undefined'&&fbApp&&fbApp.options)?fbApp.options:FB_CONFIG;
   const app=appM.getApps().find(a=>a.name==='aiapp')||appM.initializeApp(cfg,'aiapp');
   const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend()});
-  aiModelGet.m=aiM.getGenerativeModel(ai,{model:'gemini-2.5-flash'});
+  aiModelGet.m=aiModelWrap(aiM,ai,null);
   return aiModelGet.m;
 }
 function aiContext(){
@@ -10177,9 +10196,7 @@ async function aiInvModel(){
   const cfg=(typeof fbApp!=='undefined'&&fbApp&&fbApp.options)?fbApp.options:FB_CONFIG;
   const app=appM.getApps().find(a=>a.name==='aiapp')||appM.initializeApp(cfg,'aiapp');
   const ai=aiM.getAI(app,{backend:new aiM.VertexAIBackend()});
-  aiInvModel.m=aiM.getGenerativeModel(ai,
-    {model:'gemini-2.5-flash',generationConfig:{responseMimeType:'application/json',temperature:0}},
-    {timeout:300000});
+  aiInvModel.m=aiModelWrap(aiM,ai,{generationConfig:{responseMimeType:'application/json',temperature:0}},{timeout:300000});
   return aiInvModel.m;
 }
 /* a merged PDF holds many labels — render each page to an image and read them one by one */
