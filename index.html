@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.7-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.8-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-12-04.7';
+const APP_BUILD='2026-12-04.8';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -10429,10 +10429,16 @@ function vAiScan(){
   let h='<h1 class="page">'+(langHi()?'AI इनवॉइस रीडर':'AI invoice reader')+'</h1>';
   h+='<p class="sub mb">'+(langHi()?'इनवॉइस की फोटो, PDF या पूरी ZIP फ़ाइल डालें। AI ट्रैकिंग नंबर, ऑर्डर नंबर, ग्राहक और आइटम/SKU पढ़ेगा — सेव करने से पहले आप जाँच सकते हैं। ZIP अपने आप खुल जाएगी और अंदर की सारी फ़ाइलें पढ़ी जाएँगी।':'Upload invoice photos, PDFs, or a whole ZIP. The AI reads the tracking number, order number, customer and item/SKU, then you check the list before anything is saved. A ZIP is unpacked automatically and every file inside is read.')+'</p>';
   h+='<label class="btn pri block mb" for="ai-files" style="cursor:pointer">'+ico('camera')+(langHi()?'इनवॉइस चुनें (फोटो / PDF / ZIP)':'Choose invoices — photos, PDFs or a ZIP')+'</label>'+
-     '<input type="file" id="ai-files" accept="image/*,application/pdf,application/zip,.zip" multiple style="display:none">';
+     '<input type="file" id="ai-files" accept="image/*,application/pdf,application/zip,.zip,.xlsx,.xls,.csv" multiple style="display:none">';
+  h+='<div class="row mb" style="gap:8px"><label class="btn grow" for="ai-sheet" style="cursor:pointer">'+ico('upload')+(langHi()?'Excel / CSV डालें (तेज़)':'Upload Excel / CSV (fast)')+'</label>'+
+     '<button class="btn" id="ai-tpl" style="flex:0 0 auto">'+ico('download')+(langHi()?'टेम्पलेट':'Template')+'</button></div>'+
+     '<input type="file" id="ai-sheet" accept=".xlsx,.xls,.csv" multiple style="display:none">'+
+     '<div class="hint mb">'+(langHi()?'Excel में कॉलम: AWB · Order No · Customer · Courier · SKU · Item · Qty · Other Codes. एक लाइन = एक प्रोडक्ट; एक ही AWB की कई लाइनें = एक पार्सल। AI का इंतज़ार नहीं।':'Excel columns: AWB · Order No · Customer · Courier · SKU · Item · Qty · Other Codes. One row = one product; several rows with the same AWB = one parcel. No AI wait.')+'</div>';
   h+='<div id="ai-prog" class="sub mb"></div><div id="ai-out"></div>';
   $('#main').innerHTML=h;
   $('#ai-files').onchange=e=>aiRun(Array.from(e.target.files||[]));
+  $('#ai-sheet').onchange=e=>aiRun(Array.from(e.target.files||[]));
+  $('#ai-tpl').onclick=sheetTemplate;
   if(aiRows.length)aiPaintRows();
 }
 const aiNorm=s=>String(s||'').replace(/[\s-]/g,'').toUpperCase();
@@ -10540,6 +10546,99 @@ async function aiProcessFile(f,setProg,posTxt){
   aiPaintRows();
   return true;
 }
+/* ---------- Excel / CSV import for the invoice reader ----------
+   Same review list as the AI, without waiting for the AI: each row is one
+   product on one parcel. Rows with the same AWB become one parcel. SKUs are
+   matched, learned wording is used, holds apply — exactly as for PDFs.
+   Nothing is saved until "Add to Inward" is pressed. */
+const XLSX_SRC='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+const SHEET_COLS={
+  awb:['awb','tracking','tracking no','tracking number','awb no','awb number','airway bill','waybill'],
+  order:['order','order no','order number','order id','order #'],
+  customer:['customer','customer name','name','buyer','consignee'],
+  courier:['courier','carrier','service'],
+  invoice:['invoice','invoice no','invoice number'],
+  sku:['sku','sku id','skuid','sku code','item code','product code'],
+  item:['item','item name','product','product name','description','title'],
+  qty:['qty','quantity','pcs','units'],
+  codes:['other codes','other barcodes','also on label','reference','codes']
+};
+function sheetHeadKey(h){
+  const k=String(h||'').toLowerCase().replace(/[^a-z0-9# ]+/g,' ').replace(/\s+/g,' ').trim();
+  for(const f in SHEET_COLS)if(SHEET_COLS[f].indexOf(k)>=0)return f;
+  return null;
+}
+/* text of a cell, never in 3.86E+11 form; long numbers Excel already rounded are flagged */
+function sheetCellText(c){
+  if(!c)return {v:''};
+  if(c.t==='n'){
+    if(Number.isSafeInteger(c.v))return {v:String(c.v)};
+    if(Math.abs(c.v)>=1e15)return {v:String(c.w||c.v),bad:true};
+    return {v:String(c.w!=null?c.w:c.v)};
+  }
+  return {v:String(c.w!=null&&c.t!=='s'?c.w:(c.v==null?'':c.v)).trim()};
+}
+async function sheetParse(file){
+  await lazyScript(XLSX_SRC);
+  const X=window.XLSX;if(!X)throw new Error(langHi()?'Excel लाइब्रेरी लोड नहीं हुई':'Excel library failed to load');
+  const isCsv=/\.csv$/i.test(file.name)||/csv/i.test(file.type||'');
+  const wb=isCsv?X.read(await file.text(),{type:'string',raw:true}):X.read(new Uint8Array(await file.arrayBuffer()),{type:'array'});
+  const ws=wb.Sheets[wb.SheetNames[0]];
+  if(!ws||!ws['!ref'])return {rows:[],err:'empty'};
+  const R=X.utils.decode_range(ws['!ref']);
+  const grid=[];
+  for(let r=R.s.r;r<=Math.min(R.e.r,R.s.r+5000);r++){const row=[];for(let c=R.s.c;c<=R.e.c;c++)row.push(sheetCellText(ws[X.utils.encode_cell({r,c})]));grid.push(row)}
+  let hi=-1,map=null;
+  for(let r=0;r<Math.min(grid.length,10);r++){
+    const m={};grid[r].forEach((cell,ci)=>{const k=sheetHeadKey(cell.v);if(k&&m[k]==null)m[k]=ci});
+    if(m.awb!=null||m.order!=null){hi=r;map=m;break}
+  }
+  if(hi<0)return {rows:[],err:'noheader'};
+  const rows=[];
+  for(let r=hi+1;r<grid.length;r++){
+    const g=(f)=>map[f]==null?{v:''}:(grid[r][map[f]]||{v:''});
+    const awb=g('awb'),ord=g('order');
+    if(!awb.v&&!ord.v&&!g('sku').v&&!g('item').v)continue;
+    rows.push({n:r+1,awb:awb.v.replace(/\s+/g,''),bad:!!(awb.bad||g('codes').bad),order:ord.v,customer:g('customer').v,courier:g('courier').v,
+      invoice:g('invoice').v,sku:g('sku').v,item:g('item').v,qty:parseFloat(g('qty').v)||1,
+      codes:g('codes').v.split(/[,;|\s]+/).map(x=>x.trim()).filter(Boolean)});
+  }
+  return {rows};
+}
+async function aiProcessSheet(f,setProg){
+  setProg('<b>'+esc(f.name)+'</b> — '+(langHi()?'Excel पढ़ रहे हैं…':'reading the sheet…'));
+  const res=await sheetParse(f);
+  if(res.err){
+    aiRows.push({file:f.name,pages:[f.name],awb:'',customer:'',items:[],pick:false,err:res.err==='noheader'
+      ?(langHi()?'हेडर नहीं मिला — पहली लाइन में AWB / Order no / SKU / Qty जैसे कॉलम नाम हों':'No header row found — the first row needs column names like AWB, Order no, SKU, Qty')
+      :(langHi()?'शीट खाली है':'The sheet is empty')});
+    aiPaintRows();return;
+  }
+  let lastAwb='',lastOrd='';
+  res.rows.forEach(r=>{
+    /* a row with no AWB/order continues the parcel above it (one parcel, several products) */
+    const awb=r.awb||(!r.order?lastAwb:''),ord=r.order||(!r.awb?lastOrd:'');
+    if(r.awb||r.order){lastAwb=r.awb;lastOrd=r.order}
+    const label=f.name+' · '+(langHi()?'लाइन ':'row ')+r.n;
+    if(r.bad){aiRows.push({file:label,pages:[label],awb:'',customer:'',items:[],pick:false,
+      err:(langHi()?'नंबर बहुत लंबा था, Excel ने बदल दिया — कॉलम को Text फ़ॉर्मेट करें':'A long number was rounded by Excel — format that column as Text and export again')});return}
+    aiPushShips([{awb,order_no:ord,customer:r.customer,courier:r.courier,invoice_no:r.invoice,other_codes:r.codes,
+      items:(r.sku||r.item)?[{name:r.item||r.sku,sku:r.sku,qty:r.qty}]:[]}],label);
+  });
+  aiPaintRows();
+}
+async function sheetTemplate(){
+  try{await lazyScript(XLSX_SRC)}catch(e){toast(langHi()?'Excel लाइब्रेरी लोड नहीं हुई':'Excel library failed to load','err');return}
+  const X=window.XLSX;
+  const head=['AWB','Order No','Customer','Courier','SKU','Item','Qty','Other Codes'];
+  const ex=['386104434160','CLB79826','George Pawley','FedEx','MTDF0000137','Traveler Weekender Duffle Bag + FREE Toiletry Bag - 24 Inch','3','1373597370660004035300386104434160'];
+  const ws=X.utils.aoa_to_sheet([head,ex]);
+  /* every cell as text, so long tracking numbers are never rounded */
+  Object.keys(ws).forEach(k=>{if(k[0]!=='!'){ws[k].t='s';ws[k].v=String(ws[k].v);ws[k].z='@'}});
+  ws['!cols']=[{wch:16},{wch:12},{wch:20},{wch:10},{wch:14},{wch:44},{wch:5},{wch:36}];
+  const wb=X.utils.book_new();X.utils.book_append_sheet(wb,ws,'Inward');
+  X.writeFile(wb,'invento-inward-template.xlsx');
+}
 async function aiRun(files){
   if(!files.length||aiBusy)return;
   aiBusy=true;aiStop=false;aiRows=[];aiPaintRows();
@@ -10557,8 +10656,12 @@ async function aiRun(files){
   for(let ix=0;ix<files.length;ix++){
     const f=files[ix];
     const isZip=/zip$/i.test(f.type||'')||/\.zip$/i.test(f.name);
+    const isSheet=/\.(xlsx|xls|csv)$/i.test(f.name);
     try{
-      if(isZip){
+      if(isSheet){
+        if(aiStop)break outer;
+        await aiProcessSheet(f,setProg);
+      } else if(isZip){
         setProg('<b>'+esc(f.name)+'</b> — '+(langHi()?'ZIP खोल रहे हैं…':'opening ZIP…'));
         const inner=await zipFiles(f);
         if(!inner.length){aiRows.push({file:f.name,pages:[f.name],awb:'',customer:'',items:[],err:(langHi()?'ZIP में कोई इनवॉइस फ़ाइल नहीं':'No invoice files inside this ZIP'),pick:false});aiPaintRows();continue}
