@@ -1,4 +1,4 @@
-<!DOCTYPE html><!--INVENTO_BUILD 2026-12-04.8-->
+<!DOCTYPE html><!--INVENTO_BUILD 2026-12-12.1-->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -930,7 +930,7 @@ const cap1=s=>{s=String(s||'');return s?s.charAt(0).toUpperCase()+s.slice(1):s};
    · FIRESTORE's offline copy of the data. That one stays -- without it the
      warehouse stops working the moment the wifi dips -- but it must say when it
      is what you are reading, instead of looking exactly like live data. */
-const APP_BUILD='2026-12-04.8';
+const APP_BUILD='2026-12-12.1';
 const shadows={};
 const dirty={};
 /* col -> true while its latest snapshot came from the offline copy, not the
@@ -7977,7 +7977,31 @@ function myOverdueAwbs(){const me=userName();return awbOverdue().filter(a=>(a.ac
    those are the two ways the lock clears. Nothing else in the app is touched,
    and the lock itself writes nothing. Both languages are always shown. */
 const AWB_LOCK_DAYS=3;
+/* Backlog locks (the 3-day Inward lock and the 7-day "send to office first"
+   block) can be paused by the mainframe owner when there is a big backlog.
+   OFF until switched on (meta.awbLockOn === true). Nothing else changes. */
+function backlogLocksOn(){return !!(S.meta&&S.meta.awbLockOn===true)}
+async function setBacklogLocks(on){
+  if(!isMF()){toast('Only the owner can change this','err');return}
+  const ok=await confirmDlg(on?'बैकलॉग लॉक चालू करें? · Turn backlog locks ON?':'बैकलॉग लॉक रोकें? · Pause backlog locks?',
+    on?'3 दिन से पुराने पार्सल होने पर नया इनवर्ड और ज़बरदस्ती डिस्पैच फिर से बंद हो जाएगा।<br>When parcels are older than 3 days, new Inward and Force dispatch will be locked again.'
+      :'3 दिन वाला लॉक और 7 दिन वाला "पहले ऑफिस भेजें" रोक हट जाएगी। बाकी सब वैसा ही रहेगा।<br>The 3-day lock and the 7-day "send to office first" block stop. Everything else stays the same.',
+    on?'चालू · Turn on':'रोकें · Pause');
+  if(!ok)return;
+  S.meta.awbLockOn=!!on;S.meta.awbLockBy=userName();S.meta.awbLockAt=Date.now();
+  await saveNow('meta');
+  logTx('list',{detail:'Backlog locks '+(on?'turned ON':'paused')+' · by '+userName()});
+  toast(on?'Locks on':'Locks paused','ok');route();
+}
+function backlogPausedHTML(){
+  if(backlogLocksOn())return '';
+  return '<div class="splitbox mb" style="background:var(--amber-bg);border:1px solid var(--amber)"><div class="row" style="gap:8px;align-items:center"><span style="color:var(--amber)">'+ico('alert')+'</span>'+
+    '<div class="grow small"><b>बैकलॉग लॉक रुके हैं · Backlog locks are paused</b>'+(S.meta&&S.meta.awbLockBy?' — '+esc(S.meta.awbLockBy):'')+
+    '<div class="muted">इनवर्ड खुला है। बैकलॉग साफ़ होने पर फिर चालू करें। · Inward is open. Turn them back on once the backlog is cleared.</div></div>'+
+    (isMF()?'<button class="btn sm" id="aw-lockon">चालू · Turn on</button>':'')+'</div></div>';
+}
 function awbLockList(){
+  if(!backlogLocksOn())return [];
   const cut=Date.now()-AWB_LOCK_DAYS*86400000;
   return awbPending().filter(a=>(+a.acceptedAt||0)>0&&(+a.acceptedAt)<cut).sort((a,b)=>(a.acceptedAt||0)-(b.acceptedAt||0));
 }
@@ -7991,7 +8015,8 @@ function awbLockBannerHTML(){
   return '<div class="splitbox mb" id="aw-lockban" style="background:var(--red-bg);border:2px solid var(--red)"><div class="row" style="gap:8px;align-items:flex-start"><span style="color:var(--red)">'+ico('lock')+'</span><div class="grow">'+
     '<b style="color:var(--red)">इनवर्ड बंद है · Inward is locked</b>'+
     '<div class="small" style="margin-top:4px">'+esc(t.hi)+'</div><div class="small" style="margin-top:4px">'+esc(t.en)+'</div>'+
-    '<div class="small muted" style="margin-top:6px">'+L.slice(0,6).map(a=>'<span class="mono">'+esc(a.awb)+'</span> ('+awbAgeDays(a)+'d)').join(' · ')+(L.length>6?' …+'+(L.length-6):'')+'</div></div></div></div>';
+    '<div class="small muted" style="margin-top:6px">'+L.slice(0,6).map(a=>'<span class="mono">'+esc(a.awb)+'</span> ('+awbAgeDays(a)+'d)').join(' · ')+(L.length>6?' …+'+(L.length-6):'')+'</div>'+
+    (isMF()?'<button class="btn sm mt" id="aw-lockoff">रोकें · Pause locks</button>':'')+'</div></div></div>';
 }
 function awbLockDlg(what){
   const L=awbLockList();
@@ -8540,7 +8565,7 @@ function vAwb(sub,arg){
   const waiting=awbToPack().length, ready=awbPacked().length;
   const T2=(hi,en)=>langHi()?hi:en;
   /* overdue first — it blocks the person from taking more labels */
-  h+=awbLockBannerHTML();
+  h+=awbLockBannerHTML()+backlogPausedHTML();
   if(myOver.length)h+='<div class="splitbox mb" style="background:var(--red-bg);border:1px solid var(--red)"><div class="row" style="gap:8px;align-items:center"><span style="color:var(--red)">'+ico('alert')+'</span><div><b style="color:var(--red)">'+T2('ऑफिस भेजें: ','Send to office: ')+myOver.length+T2(' AWB बहुत पुराने',' overdue AWB'+(myOver.length>1?'s':''))+'</b><div class="small muted">'+T2('ये '+AWB_OVERDUE_DAYS+'+ दिन पुराने हैं। नए लेबल लेने से पहले इन्हें ऑफिस भेजें।','They are '+AWB_OVERDUE_DAYS+'+ days old. Send them to office before accepting more.')+'</div></div></div></div>';
   /* the four things that happen all day */
   h+='<div class="seclabel">'+T2('रोज़ का काम','Everyday')+'</div>';
@@ -8574,6 +8599,7 @@ function vAwb(sub,arg){
      '<div class="hint" style="margin-top:6px">'+(langHi()?'डिस्पैच हो चुके नंबर यहाँ रहते हैं — '+AWB_KEEP_DAYS+' दिन तक दोबारा स्कैन नहीं होगा।':'Dispatched numbers live here — duplicate scans stay blocked for '+AWB_KEEP_DAYS+' days.')+'</div>'+
      '<div id="aw-histbox" style="display:none;margin-top:10px"></div></div>';
   $('#main').innerHTML=h;
+   {const lo=$('#aw-lockoff');if(lo)lo.onclick=()=>setBacklogLocks(false);const ln=$('#aw-lockon');if(ln)ln.onclick=()=>setBacklogLocks(true);}
   wireModeSlider();
   const pkb=$('#aw-pack');if(pkb)pkb.onclick=()=>go('#pack');
   const fdb=$('#aw-force2');if(fdb)fdb.onclick=()=>forceDispatchDlg('').then(ok=>{if(ok)vAwb()});
@@ -8638,7 +8664,7 @@ function startInward(){
   if(!can('awbAccept')){toast('No permission to accept AWBs','err');return}
   if(awbLockList().length){awbLockDlg('in');return}
   const myOver=myOverdueAwbs();
-  if(myOver.length && !isAdminU()){
+  if(myOver.length && !isAdminU() && backlogLocksOn()){
     openModal('<h3 style="color:var(--red)">Return overdue AWBs first</h3><p class="sub mb">You are holding '+myOver.length+' AWB'+(myOver.length>1?'s':'')+' older than '+AWB_OVERDUE_DAYS+' days. Return '+(myOver.length>1?'them':'it')+' to office before accepting any more.</p>'+
       '<div class="ilist mb">'+myOver.map(a=>'<div class="awbcard over"><div class="awb-no">'+esc(a.awb)+'</div><div class="awb-meta">'+awbAgeDays(a)+' days old</div></div>').join('')+'</div>'+
       '<div class="hint mb">'+(langHi()?'ये AWB एडमिन ही ऑफिस वापस दर्ज कर सकते हैं — उन्हें दिखाएँ।':'Only an admin can mark these returned — hand them over and ask an admin to clear them.')+'</div>'+
